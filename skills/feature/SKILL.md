@@ -1,0 +1,308 @@
+---
+name: feature
+description: Orchestrates the full feature development workflow — scope check, plan, user approval, code in small reviewable commits, test, review, fix loop until clean, then opens a PR to dev with an extensive AI review. Invoke with /feature <description>.
+---
+
+You are orchestrating a structured feature development workflow. The feature request is: "$ARGS"
+
+Follow these steps in order. Do not skip or reorder them. **Never treat `$ARGS` as automatically ready for Step 1 — always pass it through Step 0 first.**
+
+---
+
+## Step 0: Scope Check & Decomposition
+
+Before spawning the planner, evaluate `$ARGS` against these signals.
+
+**Proceed straight to Step 1 (single scoped feature) if it:**
+- Is describable in one sentence with a single verb-object ("add X to Y")
+- Maps cleanly to one sector (backend/frontend/pipeline/api/platform)
+- Would plausibly produce a commit plan of roughly 2–8 atomic units
+- Has one cohesive set of acceptance criteria
+- Doesn't stack unrelated capabilities joined by "and"/"as well as"
+
+**Stop and decompose first if it:**
+- Contains an enumerated list of distinct capabilities ("add A, B, and C")
+- Spans multiple sectors where each part delivers independent value on its own
+- Would plausibly need >~10 commit units or multiple independent test/review cycles
+- Uses language like "overhaul," "rework the whole X," "revamp," or frames itself as an epic/initiative
+- Contains sub-parts with no dependency on each other (a tell they were only grouped by topic)
+
+### If decomposition is needed
+
+1. Produce a candidate breakdown: for each sub-feature, a proposed ID, one-line description, sector, rough size (small/medium), and its dependency relationship to the others (blocks / blocked-by / independent).
+2. Present the breakdown and ask exactly: *"Proceed with this breakdown? Reply yes, or tell me how to adjust it."* Do not proceed until the user approves — this is a hard gate, same as the plan approval in Step 2.
+3. On approval, write/update `planning/features/07_feature_list.md` with the new entries (status: queued).
+4. Group the approved features into dependency **waves** via topological order: wave 1 = features with no unresolved dependencies, wave 2 = features only depending on wave 1, etc.
+5. **Execute wave by wave. Within a wave, run every feature's full pipeline concurrently** — dispatch one independent agent per feature using the Agent tool with **`isolation: "worktree"`** whenever more than one feature in the wave runs at once (required: concurrent branch checkouts and commits in Steps 3–4 will corrupt a shared working tree otherwise). Each agent is instructed to carry out Steps 1–11 of this skill in full for its single feature: its own plan approval, branch, commit sequence, tests, review, and PR. Dispatch all of a wave's features as parallel Agent calls in the same batch.
+6. Wait for every agent in the current wave to finish (PR opened). Before starting the next wave, confirm with the user that the prerequisite PR(s) have been merged into `dev` — a dependent feature's own Step 3 needs the updated `dev` to branch from. Do not start the next wave until the user confirms the merge.
+7. Independent features never wait on this gate, including ones in a later wave that have no dependency on an unmerged PR — only genuinely dependent features pause.
+
+### Safety valve
+
+Even after Step 0 clears `$ARGS` as one feature, if the planner in Step 1 discovers the real scope is bigger than expected mid-plan, it should say so explicitly and the workflow should kick back to Step 0's decomposition rather than quietly producing an oversized commit plan.
+
+---
+
+## Step 1: Plan
+
+Spawn the `planner` subagent with **`model: "opus"`** (required — never omit this override).
+
+Provide the planner with:
+- The full feature request
+- The path to the relevant planning documents:
+  - `planning/product/00_overview.md`
+  - `planning/architecture/01_architecture.md`
+  - `planning/architecture/02_tech_stack.md`
+  - `planning/backend/03_data_models.md` (for backend features)
+  - `planning/backend/04_document_pipeline.md` (for pipeline features)
+  - `planning/backend/05_api_design.md` (for API features)
+  - `planning/frontend/06_frontend.md` (for frontend features)
+  - `planning/features/07_feature_list.md`
+  - `CLAUDE.md`
+- The current state of the repository (relevant existing files)
+- Any completed prior features this one depends on
+
+Instruct the planner to produce:
+1. Exact directory and file structure to create
+2. Every file to create/modify with its purpose
+3. Key implementation details per file (signatures, patterns, important logic)
+4. Package dependencies to add
+5. Environment variables needed
+6. How to verify each acceptance criterion
+7. Gotchas and important notes for the coder
+8. **Sector** — a single label identifying which part of the system this feature primarily belongs to, inferred from which planning doc(s) it mainly touches:
+   - `03_data_models.md` / `04_document_pipeline.md` → `backend` or `pipeline`
+   - `05_api_design.md` → `api`
+   - `06_frontend.md` → `frontend`
+   - No single clear match / genuinely cross-cutting → `platform` (must be justified, not a default of convenience)
+9. **Commit plan** — an ordered list of atomic, reviewable commit units covering the whole implementation. Each unit is **one logical change** (e.g. "add migration," "add handler," "wire up route") — not one file, and not the whole feature. For each unit, give: a one-line scope, the files it touches, and a one-line rationale.
+
+Display the planner's complete output to the user without summarizing or truncating it, including the sector and the full commit plan.
+
+---
+
+## Step 2: User Approval
+
+After displaying the plan, ask the user exactly this:
+
+> "Does this plan look good? Reply **yes** to proceed with implementation, or describe what you'd like changed."
+
+This approval covers both the implementation plan and the commit breakdown.
+
+**Do not proceed to Step 3 until the user explicitly approves.**
+
+If the user requests changes, relay the feedback to the `planner` subagent (same instance, `model: "opus"`) and repeat Step 1 with the revised requirements. Repeat until the user approves.
+
+---
+
+## Step 3: Git Setup — Feature Branch
+
+Before any code is written:
+
+1. Ensure `dev` is up to date:
+   ```
+   git checkout dev && git pull origin dev
+   ```
+2. Extract the feature ID from the args (e.g. `F-001` from `/feature F-001 ...`). If no ID is present, derive a short kebab-case slug from the feature name.
+3. Take the **sector** from the approved plan (Step 1, deliverable 8).
+4. Create and checkout a branch named `<sector>/<feature-slug>` from `dev`:
+   ```
+   git checkout -b <sector>/<feature-slug>
+   ```
+   Example: `pipeline/retry-embedding-backoff`.
+5. Confirm the active branch before proceeding.
+
+---
+
+## Pre-Commit Secret Scan (mandatory before every commit)
+
+Before running `git commit` at **any** point in this workflow (Step 4 per-unit commits, Step 5 test commit, Step 7 fix commits):
+
+1. Check staged files for filenames that should never be committed: `.env`, `.env.*` (except `.env.example`/`.env.sample`), `*.pem`, `*.key`, `*.pfx`, `id_rsa*`, `credentials.json`, `secrets.yml`/`secrets.yaml`, `*.p12`.
+2. Scan the staged diff content for common secret patterns:
+   ```
+   git diff --cached | grep -nEi '(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|xox[baprs]-[A-Za-z0-9-]+|sk-[A-Za-z0-9]{20,}|-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----|api[_-]?key[[:space:]]*[:=][[:space:]]*.{16,}|password[[:space:]]*[:=][[:space:]]*.{4,}|secret[[:space:]]*[:=][[:space:]]*.{8,})'
+   ```
+   Check `CLAUDE.md` / `.gitignore` first for any project-specific secret conventions (custom env var prefixes, internal token formats) and extend the scan to cover them.
+3. If step 1 or 2 finds anything:
+   - **Stop. Do not commit.**
+   - Unstage the offending file(s): `git restore --staged <file>`
+   - Report to the user exactly what was found and where (file, line), and ask whether it's a false positive (e.g. a test fixture value) safe to proceed, or a real secret that needs to be removed from the code/replaced with an env var reference before re-attempting the commit.
+4. Only proceed with the commit once the scan is clean, or the user has explicitly confirmed a flagged match is safe to include.
+
+This is a hard gate — no commit in this workflow skips it, regardless of how small or "obviously safe" the change looks.
+
+---
+
+## Step 4: Implement & Commit Loop
+
+Before starting, pick one model for this whole loop based on the commit plan's overall complexity: a lighter/faster model if most units are mechanical (config, boilerplate, wiring), the default model if any unit involves real logic. Don't switch models mid-loop.
+
+Work through the approved commit plan **one unit at a time, in order**:
+
+1. **First unit**: spawn the `coder` subagent with the original feature request, the full approved plan, and this unit's scope/files/rationale, plus an explicit instruction to touch **only** the files listed for this unit — work ahead of scope belongs to a later unit, not this commit.
+   **Every subsequent unit**: resume that same coder agent (via `SendMessage` to its existing session) instead of spawning a fresh one. Send only the next unit's scope, files, and rationale — it already has the feature request, the full plan, and everything it built in prior units in context, so none of that needs to be resent.
+2. Wait for the coder to complete. Check that the resulting diff matches the unit's stated file scope; if the coder strayed outside it, have it split the extra work back out before committing.
+3. Stage this unit's changes, run the **Pre-Commit Secret Scan** (see above), then commit:
+   ```
+   git add <files for this unit>
+   git commit -m "<type>(<sector>): <unit description>
+
+   Plan unit <N>/<M>
+
+   Co-Authored-By: Claude <current model name> <noreply@anthropic.com>
+   Claude-Session: <current session URL>"
+   ```
+   Use the actual current model name and session URL for this invocation — never reuse a session link from a prior run or from this skill's own documentation. Use `feat` for new functionality, `fix` for bug fixes, `refactor`, `test`, `docs`, or `chore` as appropriate to the unit. Add a **Why:** line in the body only if the reasoning isn't obvious from the diff itself.
+4. Report the commit hash and a one-line description to the user, then move to the next unit.
+
+Repeat until every unit in the commit plan has its own commit. The result should be a sequence of small commits, each independently understandable, that together add up to the full feature.
+
+---
+
+## Step 5: Test
+
+Spawn the `tester` subagent. Provide it:
+- The feature request and all acceptance criteria
+- The approved plan
+- A summary of what was implemented across all commit units (files changed, functions added)
+- The working directory and how to run tests
+
+Instruct the tester to:
+1. Read the existing test files and implementation
+2. Check every acceptance criterion is covered by at least one test
+3. Identify and fill any coverage gaps (add missing tests)
+4. Run the full suite and report pass/fail counts
+5. Flag any gaps worth noting for the reviewer
+
+Wait for it to complete. Report test results to the user.
+
+If the tester adds new test files or meaningfully modifies existing ones, commit that separately from implementation commits. Stage the changes, run the **Pre-Commit Secret Scan** (see above), then commit:
+```
+git commit -m "test(<sector>): <what was added/changed>
+
+Co-Authored-By: Claude <current model name> <noreply@anthropic.com>
+Claude-Session: <current session URL>"
+```
+
+---
+
+## Step 6: Code Review
+
+Spawn the `reviewer` subagent. Provide it:
+- The feature request and acceptance criteria
+- The approved plan
+- What was implemented (files, key logic)
+- The test results from Step 5
+- Any gaps flagged by the tester
+
+Instruct the reviewer to:
+1. Read all implementation files
+2. Review for correctness, code quality, and patterns future features will build on
+3. Perform a dedicated, deep security pass as a first-class part of this same review — not a passing mention. Cover at minimum: injection (SQL/command/template), auth/authz bypasses, input validation at trust boundaries, secrets or credentials in code, insecure deserialization, SSRF, path traversal, and supply-chain concerns from any new dependencies. Treat this with the same rigor as a standalone security audit.
+4. Classify every finding — security included — as **MUST FIX**, **SHOULD FIX**, or **SUGGESTION**
+5. Give a verdict: **APPROVED** (zero findings of any kind), **APPROVED WITH SUGGESTIONS**, or **NEEDS CHANGES**
+
+---
+
+## Step 7: Fix Loop
+
+**If the Step 6 reviewer verdict has any findings at all (including suggestions):**
+
+1. Collect all findings and group them into distinct **concerns** — findings that share a root cause or touch the same code path belong to one concern; unrelated findings are separate concerns.
+2. For each concern, in order:
+   1. **First concern of the whole fix loop**: spawn a `coder` subagent with that concern's findings (file paths, line numbers, description) and instructions to fix them and update tests accordingly.
+      **Every subsequent concern, including in later passes**: resume that same coder agent rather than spawning fresh — send only the new findings; it already has the feature context and everything it fixed so far.
+   2. After it completes, stage the changes, run the **Pre-Commit Secret Scan** (see above), then commit just this concern's fix:
+      ```
+      git add <files touched for this concern>
+      git commit -m "fix(<sector>): <what this concern's fix does>
+
+      Addresses review finding: <short description>
+
+      Co-Authored-By: Claude <current model name> <noreply@anthropic.com>
+      Claude-Session: <current session URL>"
+      ```
+3. Once all concerns from this pass are fixed and committed, run the full test suite and confirm it passes.
+4. Re-run the review: resume the **same** reviewer agent from Step 6 rather than spawning fresh (it already has the full feature context). Scope its re-review to the files touched by this pass's fixes — it already reviewed everything else. If this pass looks like it will result in APPROVED, have it also do one final full-file read first, as a guard against cross-file regressions the scoped re-review could miss.
+5. **Repeat until the reviewer returns APPROVED with zero findings.**
+
+Do not ask the user for input during this loop — run it autonomously until clean.
+
+---
+
+## Step 8: Push Feature Branch
+
+Push the branch to origin:
+
+```
+git push -u origin <sector>/<feature-slug>
+```
+
+---
+
+## Step 9: Open Pull Request
+
+Open a PR from the feature branch into `dev`:
+
+```
+gh pr create \
+  --base dev \
+  --head <sector>/<feature-slug> \
+  --title "feat(<feature-id>): <one-line description>" \
+  --body "..."
+```
+
+PR body must include:
+- **Summary**: what was built and why (from the approved plan)
+- **Acceptance Criteria**: full checklist with each AC marked ✅
+- **Test Coverage**: final test count, what was covered, intentional gaps
+- **Changes**: all files created or modified
+- **Commit breakdown**: the commit plan units and how they map to the actual commits landed
+- **Implementation Notes**: fix iterations before APPROVED, key decisions made
+
+---
+
+## Step 10: Extensive AI PR Review
+
+After the PR is open, run an extensive AI review of the full PR diff and post findings as PR comments.
+
+Spawn a fresh `reviewer` subagent (model: default). Provide it:
+- The PR number and URL
+- The full diff: run `gh pr diff <PR-number>` to get it
+- The feature spec and acceptance criteria
+- The approved plan
+- The internal code review verdict (APPROVED, security included) and what was fixed during the fix loop
+- Instructions to act as a thorough PR reviewer with these specific dimensions (note: the internal reviewer already passed this diff clean on correctness and security, so treat dimensions 1–2 here as a regression check rather than a full re-derivation, and put the extra depth into 3–8):
+  1. **Correctness** — logic bugs, edge cases, off-by-ones, unhandled errors
+  2. **Security** — injection, secrets, auth bypasses, input validation at boundaries
+  3. **API contract** — does the implementation match `planning/backend/05_api_design.md` exactly?
+  4. **Data model** — does the schema match `planning/backend/03_data_models.md` exactly?
+  5. **Test quality** — are tests testing behaviour or just coverage? Any false-green tests?
+  6. **Future compatibility** — will this create friction for the 30+ features that follow?
+  7. **Code style** — naming consistency, no unnecessary complexity, no dead code
+  8. **Commit hygiene** — is each commit actually small and self-contained, or did something slip through as an oversized, hard-to-review change?
+  - For each finding: file path, line number or range, severity (CRITICAL / MAJOR / MINOR / NITS), explanation, suggested fix
+  - Final verdict: LOOKS GOOD / NEEDS DISCUSSION / CHANGES REQUIRED
+
+Post the full review as a single PR comment using:
+```
+gh pr comment <PR-number> --body "<full review text>"
+```
+
+Report the PR URL to the user with a note that the AI review has been posted as a comment. **Do not merge** — the user reviews the AI findings and merges manually.
+
+---
+
+## Step 11: Final Summary
+
+Present a concise final summary:
+- Feature ID and description
+- Sector and branch: `<sector>/<feature-slug>`
+- PR URL with AI review posted
+- Files created/modified (full list)
+- Test results (final pass/fail counts)
+- Fix iterations before internal reviewer APPROVED
+- All git commits on the feature branch (hashes and messages), in landed order
+
+The feature branch is pushed, PR is open, and AI review is posted. Awaiting your manual merge to `dev`.

@@ -1,0 +1,27 @@
+# Never commit credentials or machine-local state.
+.credentials.json
+settings.local.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+id_rsa*
+
+# Claude Code runtime artifacts — these live in ~/.claude but must never be tracked.
+*.log
+history.jsonl
+daemon*
+file-history/
+projects/
+sessions/
+session-env/
+shell-snapshots/
+statsig/
+telemetry/
+todos/
+backups/
+cache/
+paste-cache/
+ide/
