@@ -62,22 +62,14 @@ Provide the planner with:
 - The current state of the repository (relevant existing files)
 - Any completed prior features this one depends on
 
-Instruct the planner to produce:
-1. Exact directory and file structure to create
-2. Every file to create/modify with its purpose
-3. Key implementation details per file (signatures, patterns, important logic)
-4. Package dependencies to add
-5. Environment variables needed
-6. How to verify each acceptance criterion
-7. Gotchas and important notes for the coder
-8. **Sector** — a single label identifying which part of the system this feature primarily belongs to, inferred from which planning doc(s) it mainly touches:
-   - `03_data_models.md` / `04_document_pipeline.md` → `backend` or `pipeline`
-   - `05_api_design.md` → `api`
-   - `06_frontend.md` → `frontend`
-   - No single clear match / genuinely cross-cutting → `platform` (must be justified, not a default of convenience)
-9. **Commit plan** — an ordered list of atomic, reviewable commit units covering the whole implementation. Each unit is **one logical change** (e.g. "add migration," "add handler," "wire up route") — not one file, and not the whole feature. For each unit, give: a one-line scope, the files it touches, and a one-line rationale.
+Instruct the planner to follow the output format in its agent definition: **Part A (approval plan)** and **Part B (coder spec)**, separated by `===== CODER SPEC =====`. Remind it of two rules for Part A:
+- **Sector** — a single label from which planning doc(s) the feature mainly touches: `03_data_models.md` / `04_document_pipeline.md` → `backend` or `pipeline`; `05_api_design.md` → `api`; `06_frontend.md` → `frontend`; genuinely cross-cutting → `platform` (must be justified, not a default of convenience).
+- **Work breakdown (commit plan)** — ordered, atomic, reviewable units. Each unit is **one logical change** (e.g. "add migration," "add handler," "wire up route") — not one file, and not the whole feature.
 
-Display the planner's complete output to the user without summarizing or truncating it, including the sector and the full commit plan.
+When the planner returns:
+1. Save Part B (everything after the separator) to `~/.claude/plans/<repo-name>/<feature-slug>.md`, creating the directory if needed. This path is outside the repo so it is never committed. On a re-plan, overwrite it.
+2. Display **Part A in full** to the user — do not summarize or trim it — followed by one line: `Full coder spec: <path>`. Do not display Part B.
+3. If Part A is long (more than ~60 lines, or the work breakdown has more than 8 units), treat that as the Safety valve above: say so and go back to Step 0.
 
 ---
 
@@ -87,7 +79,7 @@ After displaying the plan, ask the user exactly this:
 
 > "Does this plan look good? Reply **yes** to proceed with implementation, or describe what you'd like changed."
 
-This approval covers both the implementation plan and the commit breakdown.
+This approval covers the approval plan (including the work breakdown) and the saved coder spec behind it. The user may open the spec file, but is not expected to.
 
 **Do not proceed to Step 3 until the user explicitly approves.**
 
@@ -104,7 +96,7 @@ Before any code is written:
    git checkout dev && git pull origin dev
    ```
 2. Extract the feature ID from the args (e.g. `F-001` from `/feature F-001 ...`). If no ID is present, derive a short kebab-case slug from the feature name.
-3. Take the **sector** from the approved plan (Step 1, deliverable 8).
+3. Take the **sector** from the approved plan (Part A, "Sector / branch").
 4. Create and checkout a branch named `<sector>/<feature-slug>` from `dev`:
    ```
    git checkout -b <sector>/<feature-slug>
@@ -140,7 +132,7 @@ Before starting, pick one model for this whole loop based on the commit plan's o
 
 Work through the approved commit plan **one unit at a time, in order**:
 
-1. **First unit**: spawn the `coder` subagent with the original feature request, the full approved plan, and this unit's scope/files/rationale, plus an explicit instruction to touch **only** the files listed for this unit — work ahead of scope belongs to a later unit, not this commit.
+1. **First unit**: spawn the `coder` subagent with the original feature request, the approved plan (Part A), the path to the coder spec file (Part B) with an instruction to read it first, and this unit's scope/files/rationale, plus an explicit instruction to touch **only** the files listed for this unit — work ahead of scope belongs to a later unit, not this commit.
    **Every subsequent unit**: resume that same coder agent (via `SendMessage` to its existing session) instead of spawning a fresh one. Send only the next unit's scope, files, and rationale — it already has the feature request, the full plan, and everything it built in prior units in context, so none of that needs to be resent.
 2. Wait for the coder to complete. Check that the resulting diff matches the unit's stated file scope; if the coder strayed outside it, have it split the extra work back out before committing.
 3. Stage this unit's changes, run the **Pre-Commit Secret Scan** (see above), then commit:
@@ -164,7 +156,7 @@ Repeat until every unit in the commit plan has its own commit. The result should
 
 Spawn the `tester` subagent. Provide it:
 - The feature request and all acceptance criteria
-- The approved plan
+- The approved plan (Part A) and the path to the coder spec file (Part B)
 - A summary of what was implemented across all commit units (files changed, functions added)
 - The working directory and how to run tests
 
@@ -191,7 +183,7 @@ Claude-Session: <current session URL>"
 
 Spawn the `reviewer` subagent. Provide it:
 - The feature request and acceptance criteria
-- The approved plan
+- The approved plan (Part A) and the path to the coder spec file (Part B)
 - What was implemented (files, key logic)
 - The test results from Step 5
 - Any gaps flagged by the tester
@@ -271,7 +263,7 @@ Spawn a fresh `reviewer` subagent (model: default). Provide it:
 - The PR number and URL
 - The full diff: run `gh pr diff <PR-number>` to get it
 - The feature spec and acceptance criteria
-- The approved plan
+- The approved plan (Part A) and the path to the coder spec file (Part B)
 - The internal code review verdict (APPROVED, security included) and what was fixed during the fix loop
 - Instructions to act as a thorough PR reviewer with these specific dimensions (note: the internal reviewer already passed this diff clean on correctness and security, so treat dimensions 1–2 here as a regression check rather than a full re-derivation, and put the extra depth into 3–8):
   1. **Correctness** — logic bugs, edge cases, off-by-ones, unhandled errors

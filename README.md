@@ -31,7 +31,7 @@ to be read by a human who wasn't watching.
 | Gate | What you're asked | Why it stops |
 |---|---|---|
 | **Scope** | *"Proceed with this breakdown?"* | Oversized requests get decomposed into dependency-ordered features first — no silent 40-file mega-diffs |
-| **Plan** | *"Does this plan look good?"* | The complete plan and commit breakdown, shown in full and never summarized |
+| **Plan** | *"Does this plan look good?"* | A short approval plan — what and why, the commit breakdown, how each acceptance criterion is tested, what needs your sign-off, decisions and risks — shown in full and never summarized, with a link to the full coder spec behind it |
 | **Secrets** | *"Is this a real secret or a fixture?"* | Any credential pattern in a staged diff halts the commit and unstages the file |
 | **Dependencies** | *"Has the prerequisite PR merged?"* | Dependent work won't branch from a stale base |
 | **Merge** | Nothing — it's yours | Journeyman opens the PR and stops. It has never merged anything. |
