@@ -134,6 +134,7 @@ Work through the approved commit plan **one unit at a time, in order**:
 
 1. **First unit**: spawn the `coder` subagent with the original feature request, the approved plan (Part A), the path to the coder spec file (Part B) with an instruction to read it first, and this unit's scope/files/rationale, plus an explicit instruction to touch **only** the files listed for this unit — work ahead of scope belongs to a later unit, not this commit.
    **Every subsequent unit**: resume that same coder agent (via `SendMessage` to its existing session) instead of spawning a fresh one. Send only the next unit's scope, files, and rationale — it already has the feature request, the full plan, and everything it built in prior units in context, so none of that needs to be resent.
+   **Tests per unit**: in every unit's message, tell the coder to run the type-check plus only the tests relevant to that unit: the test files it added or changed, the tests of the modules it touched and of their direct callers, and any quick repo-wide check the unit could trip (e.g. a docs-coverage test). It must **not** run the full suite; that happens once, after the last unit. If the project has no way to run a subset, the full suite is fine.
 2. Wait for the coder to complete. Check that the resulting diff matches the unit's stated file scope; if the coder strayed outside it, have it split the extra work back out before committing.
 3. Stage this unit's changes, run the **Pre-Commit Secret Scan** (see above), then commit:
    ```
@@ -150,6 +151,18 @@ Work through the approved commit plan **one unit at a time, in order**:
 
 Repeat until every unit in the commit plan has its own commit. The result should be a sequence of small commits, each independently understandable, that together add up to the full feature.
 
+**After the last unit is committed, run the full test suite once** (you, not a subagent). If anything fails, resume the coder to fix it, commit the fix (after the **Pre-Commit Secret Scan**), and re-run until it passes. Do not start Steps 5 and 6 on a failing suite.
+
+---
+
+## Steps 5 and 6 run at the same time
+
+Spawn the `tester` (Step 5) and the `reviewer` (Step 6) **in the same message**, as two parallel Agent calls. Neither waits for the other or sees the other's results. While both are running:
+- Do not start the fix loop or let anything else edit the working tree. The tester is the only writer, and it writes test files only.
+- Handle each result as it arrives (e.g. commit the tester's tests while the reviewer is still reading), but **do not start Step 7 until both have finished**.
+
+Because the reviewer doesn't see test results, the Final Test Gate at the end of Step 7 is what proves the branch passes. Never skip it.
+
 ---
 
 ## Step 5: Test
@@ -164,12 +177,13 @@ Instruct the tester to:
 1. Read the existing test files and implementation
 2. Check every acceptance criterion is covered by at least one test
 3. Identify and fill any coverage gaps (add missing tests)
-4. Run the full suite and report pass/fail counts
-5. Flag any gaps worth noting for the reviewer
+4. Run only the test files it added or changed, and report pass/fail counts. Not the full suite: it already passed after Step 4, and the Final Test Gate runs it again
+5. Leave the implementation alone. If a new test exposes a bug, keep the failing test and report it as a finding (file, line, expected vs actual)
+6. Flag any coverage gaps it couldn't fill
 
-Wait for it to complete. Report test results to the user.
+When it completes, report test results to the user. Bugs and gaps it reports go into Step 7 along with the reviewer's findings.
 
-If the tester adds new test files or meaningfully modifies existing ones, commit that separately from implementation commits. Stage the changes, run the **Pre-Commit Secret Scan** (see above), then commit:
+If the tester adds new test files or meaningfully modifies existing ones, commit that separately from implementation commits. Hold back any test that fails because of a real bug; it is committed with that bug's fix in Step 7. Stage the changes, run the **Pre-Commit Secret Scan** (see above), then commit:
 ```
 git commit -m "test(<sector>): <what was added/changed>
 
@@ -185,8 +199,8 @@ Spawn the `reviewer` subagent. Provide it:
 - The feature request and acceptance criteria
 - The approved plan (Part A) and the path to the coder spec file (Part B)
 - What was implemented (files, key logic)
-- The test results from Step 5
-- Any gaps flagged by the tester
+- The full-suite result from the end of Step 4
+- A note that the tester is adding tests in the same working tree right now: test files may change while it reads. It should review the implementation and the coder's tests, and not report missing coverage as a finding unless it points to a likely bug
 
 Instruct the reviewer to:
 1. Read all implementation files
@@ -199,11 +213,13 @@ Instruct the reviewer to:
 
 ## Step 7: Fix Loop
 
-**If the Step 6 reviewer verdict has any findings at all (including suggestions):**
+Start only when both the tester and the reviewer have finished.
 
-1. Collect all findings and group them into distinct **concerns** — findings that share a root cause or touch the same code path belong to one concern; unrelated findings are separate concerns.
+**If the reviewer has any findings at all (including suggestions), or the tester reported a bug or an unfilled gap:**
+
+1. Collect all findings from both and group them into distinct **concerns** — findings that share a root cause or touch the same code path belong to one concern; unrelated findings are separate concerns.
 2. For each concern, in order:
-   1. **First concern of the whole fix loop**: spawn a `coder` subagent with that concern's findings (file paths, line numbers, description) and instructions to fix them and update tests accordingly.
+   1. **First concern of the whole fix loop**: spawn a `coder` subagent with that concern's findings (file paths, line numbers, description) and instructions to fix them, update tests accordingly, and run only the relevant tests (same rule as Step 4).
       **Every subsequent concern, including in later passes**: resume that same coder agent rather than spawning fresh — send only the new findings; it already has the feature context and everything it fixed so far.
    2. After it completes, stage the changes, run the **Pre-Commit Secret Scan** (see above), then commit just this concern's fix:
       ```
@@ -216,10 +232,16 @@ Instruct the reviewer to:
       Claude-Session: <current session URL>"
       ```
 3. Once all concerns from this pass are fixed and committed, run the full test suite and confirm it passes.
-4. Re-run the review: resume the **same** reviewer agent from Step 6 rather than spawning fresh (it already has the full feature context). Scope its re-review to the files touched by this pass's fixes — it already reviewed everything else. If this pass looks like it will result in APPROVED, have it also do one final full-file read first, as a guard against cross-file regressions the scoped re-review could miss.
+4. Re-run the review: resume the **same** reviewer agent from Step 6 rather than spawning fresh (it already has the full feature context). Scope its re-review to the files touched by this pass's fixes, plus, on the first re-review, the tests the tester added in Step 5, which it hasn't seen — it already reviewed everything else. If this pass looks like it will result in APPROVED, have it also do one final full-file read first, as a guard against cross-file regressions the scoped re-review could miss.
 5. **Repeat until the reviewer returns APPROVED with zero findings.**
 
 Do not ask the user for input during this loop — run it autonomously until clean.
+
+### Final Test Gate (mandatory, even when there were no findings)
+
+The full suite and the type-check must pass on the exact commit that will be pushed, with a clean working tree. If the last full run was already on that commit (e.g. the last fix pass's run, with nothing committed since), run only the type-check if it wasn't part of that run; otherwise run both now.
+
+If anything fails, **do not push**: treat the failure as a new finding, go through the fix loop again (fix, commit, re-review), and repeat this gate. Report the final pass/fail counts to the user; these are the counts used in the PR body and Step 11.
 
 ---
 
@@ -265,6 +287,7 @@ Spawn a fresh `reviewer` subagent (model: default). Provide it:
 - The feature spec and acceptance criteria
 - The approved plan (Part A) and the path to the coder spec file (Part B)
 - The internal code review verdict (APPROVED, security included) and what was fixed during the fix loop
+- The Final Test Gate result, and which test files the tester added. If there was no fix loop, say that no reviewer has read those tests yet
 - Instructions to act as a thorough PR reviewer with these specific dimensions (note: the internal reviewer already passed this diff clean on correctness and security, so treat dimensions 1–2 here as a regression check rather than a full re-derivation, and put the extra depth into 3–8):
   1. **Correctness** — logic bugs, edge cases, off-by-ones, unhandled errors
   2. **Security** — injection, secrets, auth bypasses, input validation at boundaries

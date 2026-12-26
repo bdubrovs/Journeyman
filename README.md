@@ -56,7 +56,7 @@ the tools each agent is given — not merely by asking it nicely.
 |---|---|---|---|
 | [`planner`](agents/planner.md) | Explores the codebase, produces a plan detailed enough to execute mechanically | Cannot write code | **Tooling** — no `Edit` or `Write` |
 | [`coder`](agents/coder.md) | Executes one approved commit unit at a time | Cannot approve its own work; reports blockers instead of improvising | Tooling + instruction |
-| [`tester`](agents/tester.md) | Covers every acceptance criterion, runs the suite, checks regressions | Must not touch the implementation | Instruction |
+| [`tester`](agents/tester.md) | Covers every acceptance criterion, runs the tests it adds, reports bugs | Must not touch the implementation | Instruction |
 | [`reviewer`](agents/reviewer.md) | Correctness, security, quality; returns a verdict and classified findings | **Cannot modify anything it reviews** | **Tooling** — read-only: no `Edit`, `Write`, or `Bash` |
 
 That last row is the one that matters most. A reviewer that can edit code can quietly fix what it
@@ -83,9 +83,11 @@ request
    │
    ├─ 4. implement ................................ coder     ┐
    │      one commit per logical unit            (resumed)    │ per
-   ├─ 5. test ..................................... tester    │ unit
-   ├─ 6. review — correctness + security pass ..... reviewer  │
-   ├─ 7. fix loop ── until APPROVED, zero findings ──────────┘
+   │      relevant tests per unit, then full suite            ┘ unit
+   ├─ 5. test ..................................... tester    ┐ at the
+   ├─ 6. review — correctness + security pass ..... reviewer  ┘ same time
+   ├─ 7. fix loop ── until APPROVED, zero findings
+   │      final test gate: full suite must pass before push
    │
    ├─ 8. push
    ├─ 9. open PR into dev
