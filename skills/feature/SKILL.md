@@ -275,6 +275,12 @@ Spawn a fresh `reviewer` subagent (model: default). Provide it:
   7. **Code style** — naming consistency, no unnecessary complexity, no dead code
   8. **Commit hygiene** — is each commit actually small and self-contained, or did something slip through as an oversized, hard-to-review change?
   - For each finding: file path, line number or range, severity (CRITICAL / MAJOR / MINOR / NITS), explanation, suggested fix
+  - Severity definitions:
+    - **CRITICAL**: breaks a core guarantee (security, privacy, unrecoverable data). Fix before merging.
+    - **MAJOR**: merging it as is could realistically produce wrong or lost data or a wrong cost, break a repo rule, tell the user something false, or leave one of those guarantees without a working test. Fix before merging.
+    - **MINOR**: a real problem that fails safely, is cosmetic, or only matters for future work. Fix it, or track it (see below).
+    - **NITS**: style or wording with no effect on behaviour. Optional, not tracked.
+    - If unsure between MAJOR and MINOR, use MAJOR; a follow-up comment can downgrade it with a reason.
   - Final verdict: LOOKS GOOD / NEEDS DISCUSSION / CHANGES REQUIRED
 
 Post the full review as a single PR comment using:
@@ -282,7 +288,9 @@ Post the full review as a single PR comment using:
 gh pr comment <PR-number> --body "<full review text>"
 ```
 
-Report the PR URL to the user with a note that the AI review has been posted as a comment. **Do not merge** — the user reviews the AI findings and merges manually.
+**Track unfixed MINOR findings.** Every MINOR that isn't fixed in this PR must be recorded so it can be fixed after the release. If the repo has `docs/OPEN_FINDINGS.md`, add one row per finding in that file's format, then commit (after the **Pre-Commit Secret Scan**) and push to the PR branch. If it doesn't, list them under "Open MINOR findings" in the PR body.
+
+Report the PR URL to the user with a note that the AI review has been posted as a comment, and how many MINOR findings were tracked. **Do not merge** — the user reviews the AI findings and merges manually.
 
 ---
 
