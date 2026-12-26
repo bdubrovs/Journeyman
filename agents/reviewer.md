@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Reviews a feature implementation for correctness, security, and code quality. Called by the /feature skill after testing completes.
+description: Reviews a feature implementation for correctness, security, and code quality. Called by the /feature skill once coding is complete, in parallel with the tester, and again on the open PR.
 model: claude-opus-4-8
 tools:
   - Read
